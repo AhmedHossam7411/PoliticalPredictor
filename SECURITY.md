@@ -32,6 +32,12 @@ How PoliticalPredictor addresses the OWASP Top 10 (2021).
 | A09 | Logging & Monitoring | (Roadmap) add structured auth-event logging for Contabo. |
 | A10 | SSRF | No user-controlled outbound URLs. The AI runs on the same machine (Karnak via llama.cpp or Ollama); the only outbound calls are the news search for stakeholder profiles. |
 
+## Uploaded videos
+Videos need a login, are limited to 500 MB and 60 minutes, and are stored under a random
+name in the system's temporary folder only while they are measured, then deleted. A clip
+left behind by a crash is deleted at the next upload once it is six hours old. No face is
+identified, and no image is sent to the AI: it gets only the figures, as text.
+
 ## Environment variables (production)
 | Var | Purpose |
 |-----|---------|

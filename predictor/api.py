@@ -30,6 +30,7 @@ from . import context as ctx
 from . import entities
 from . import ingroup
 from . import labels_sync
+from . import nonverbal
 from .extract import ExtractError, MAX_BYTES, extract_text
 from .highlight import scorer_spans
 from .speeches import split_speeches
@@ -494,12 +495,16 @@ def analyze_stakeholders(req: AnalyzeRequest, user: str = Depends(auth.require_a
 # or another tab doesn't lose them. The page polls GET /jobs/{id}.
 import threading as _threading
 import time as _time
+import tempfile as _tempfile
 import uuid as _uuid
+from pathlib import Path as _Path
 
 _JOBS: dict[str, dict] = {}
 
 
-def _start_job(kind: str, fn, *args) -> str:
+def _start_job(kind: str, fn, *args, with_job: bool = False) -> str:
+    """Run fn(*args) in the background. `with_job` hands fn the job itself first, to
+    report job["progress"] and to notice that job["status"] is no longer "running"."""
     # A new request of the same kind (a re-run, or the same text in another language)
     # replaces the old one: Karnak would otherwise do both, one after the other.
     for old in _JOBS.values():
@@ -507,7 +512,7 @@ def _start_job(kind: str, fn, *args) -> str:
             old.update(status="stopped", error="Replaced by a newer request.", code=499)
             llm.cancel_job(old["id"])
     job = {"id": _uuid.uuid4().hex[:12], "kind": kind, "status": "running",
-           "started": _time.time(), "result": None, "error": "", "code": 0}
+           "started": _time.time(), "result": None, "error": "", "code": 0, "progress": None}
     for old in sorted(_JOBS, key=lambda k: _JOBS[k]["started"])[:-20]:
         _JOBS.pop(old, None)
     _JOBS[job["id"]] = job
@@ -515,7 +520,7 @@ def _start_job(kind: str, fn, *args) -> str:
     def run():
         llm.begin_job(job["id"])
         try:
-            result = fn(*args)
+            result = fn(job, *args) if with_job else fn(*args)
             if job["status"] == "running":
                 job["result"] = result
                 job["status"] = "done"
@@ -534,10 +539,10 @@ def _start_job(kind: str, fn, *args) -> str:
 @app.post("/ai/stop")
 def stop_ai(user: str = Depends(auth.require_auth)) -> dict:
     """Stop AI: end every AI job and cut off the request Karnak is working on, so the
-    next analysis starts straight away."""
+    next analysis starts straight away. Measuring a video doesn't use Karnak and goes on."""
     jobs = 0
     for job in _JOBS.values():
-        if job["status"] == "running":
+        if job["status"] == "running" and job["kind"] != "video":
             job.update(status="stopped", error=llm.STOPPED_MESSAGE, code=499)
             jobs += 1
     jobs += ctx.cancel_all()
@@ -565,7 +570,94 @@ def job_status(job_id: str, user: str = Depends(auth.require_auth)) -> dict:
         # For the loading meter: about 80 words of JSON per stakeholder.
         n = job.get("reactors_n") or stk.MAX_AI_REACTORS
         return {**job, "progress": {**llm.progress(job_id, 80 * n + 20), "people": n}}
+    if job["status"] == "running" and job["kind"] == "video-text":
+        return {**job, "progress": llm.progress(job_id, 250)}
     return job
+
+
+@app.delete("/jobs/{job_id}")
+def stop_job(job_id: str, user: str = Depends(auth.require_auth)) -> dict:
+    """Stop one job: measuring a video, or Karnak's text about it."""
+    job = _JOBS.get(job_id)
+    if job is None or job["status"] != "running":
+        return {"stopped": False}
+    job.update(status="stopped", error=llm.STOPPED_MESSAGE, code=499)
+    llm.cancel_job(job_id)
+    return {"stopped": True}
+
+
+# --- Video: face and movement analysis --------------------------------------
+# The clip is kept in a temporary folder only while it is being measured.
+_VIDEO_DIR = _Path(_tempfile.gettempdir()) / "cortex_video"
+
+
+def _clear_old_videos() -> None:
+    """Delete clips left behind if the server was closed in the middle of an analysis."""
+    for f in _VIDEO_DIR.glob("*"):
+        try:
+            if _time.time() - f.stat().st_mtime > 6 * 3600:
+                f.unlink()
+        except OSError:
+            pass
+
+
+def _measure_video(job: dict, path: _Path) -> dict:
+    try:
+        return nonverbal.analyze(str(path), lambda p: job.__setitem__("progress", p),
+                                 lambda: job["status"] != "running")
+    except nonverbal.VideoError as exc:
+        raise HTTPException(status_code=422, detail=exc.code) from exc
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@app.post("/video")
+async def video_start(filename: str, request: Request, user: str = Depends(auth.require_auth)) -> dict:
+    """Measure the speaker's face and movements in an uploaded video (the file is the raw
+    body). Poll GET /jobs/{id}; then POST /video/{id}/text for Karnak's description."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in nonverbal.EXTENSIONS:
+        raise HTTPException(status_code=422, detail="video-type")
+    size = request.headers.get("content-length", "")
+    if size.isdigit() and int(size) > nonverbal.MAX_BYTES:
+        raise HTTPException(status_code=413, detail="video-too-big")
+    _VIDEO_DIR.mkdir(parents=True, exist_ok=True)
+    _clear_old_videos()
+    path = _VIDEO_DIR / f"{_uuid.uuid4().hex}.{ext}"
+    try:
+        total = 0
+        with open(path, "wb") as out:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > nonverbal.MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="video-too-big")
+                await run_in_threadpool(out.write, chunk)
+        return {"job": _start_job("video", _measure_video, path, with_job=True)}
+    except BaseException:  # refused, or the browser went away mid-upload
+        path.unlink(missing_ok=True)
+        raise
+
+
+class VideoTextRequest(BaseModel):
+    language: str = "en"
+
+
+def _video_text(result: dict, language: str) -> dict:
+    try:
+        return nonverbal.write_up(result, language)
+    except llm.LLMNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail=llm.not_running_reason())
+
+
+@app.post("/video/{job_id}/text")
+def video_text(job_id: str, req: VideoTextRequest, user: str = Depends(auth.require_auth)) -> dict:
+    """Karnak describes the measurements of a finished video job, in the page's language."""
+    job = _JOBS.get(job_id)
+    if job is None or job["kind"] != "video" or job["status"] != "done":
+        raise HTTPException(status_code=404, detail="video-gone")
+    return {"job": _start_job("video-text", _video_text, job["result"], req.language)}
 
 
 @app.post("/analyze/llm")

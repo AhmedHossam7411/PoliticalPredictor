@@ -30,6 +30,11 @@ Windows, and download the 3.7 GB model
 llama-server -m Karnak-6B-v1.0.Q4_K_M.gguf -c 16384 -np 1 --port 8080 --alias karnak-6b
 ```
 
+On a computer with 12 GB of memory or less, add `-ctk q8_0 -ctv q8_0 -ub 128 -cram 0`: Karnak
+then needs less memory. Without them it can be many times slower while Windows swaps to disk.
+If `llama-server` closes at once on Windows with no message, the Visual C++ library is too old:
+`winget install Microsoft.VCRedist.2015+.x64` (needs administrator approval).
+
 **2. Backend** (Python 3.11–3.12):
 ```bash
 python -m venv .venv
@@ -52,6 +57,26 @@ stakeholder reactions and the context check queue up instead of sharing memory.
 Open http://localhost:4200, log in (`admin` / `predict2026` by default), paste
 a speech (or pick a sample), and analyze. On an ordinary computer the AI part
 takes several minutes; the dictionary results come back at once.
+
+## Analyze video
+
+The "Analyze video" page follows a speaker's face, head, hands and posture through a clip
+(MP4, MOV, WebM, MKV or AVI, up to 500 MB and 60 minutes). MediaPipe does the tracking on
+the same computer, and the uploaded copy is deleted as soon as it has been measured. The
+page shows the clip beside a timeline of each measure and the moments that stand out;
+Karnak then describes the measurements in words, without having seen the video.
+
+- It reports visible behaviour, never feelings, honesty or intentions.
+- "Usual" means the speaker's own usual level *in that clip*. There is no comparison yet
+  with their other videos or with other leaders, and no link to the words being said.
+- It does not recognize people: a close-up of someone else is counted as the speaker.
+- Thresholds were set on two public speech clips; they are not validated measures.
+- An ordinary laptop needs roughly as long as the video itself.
+
+The code is `predictor/nonverbal.py`, the models are in `predictor/video_models/`
+(MediaPipe face and pose landmarkers, Apache 2.0), and the tests are in
+`tests/test_nonverbal.py`. From the command line:
+`python -m predictor.nonverbal path/to/clip.mp4`.
 
 ## Context-check examples, shared through git
 

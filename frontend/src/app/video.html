@@ -1,0 +1,145 @@
+<p class="sub">{{ v()['intro'] }}</p>
+
+<section class="card">
+  <div class="row">
+    <button (click)="file.click()" [disabled]="busy()">{{ result() ? v()['another'] : v()['choose'] }}</button>
+    <input #file type="file" hidden accept=".mp4,.m4v,.mov,.webm,.mkv,.avi" (change)="choose($event)">
+    @if (busy()) { <button class="ghost" (click)="stop()">{{ v()['stop'] }}</button> }
+    @if (name()) { <strong class="name" dir="auto">{{ name() }}</strong> }
+  </div>
+  <p class="note">{{ v()['hint'] }}</p>
+  @if (busy()) {
+    <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" [attr.aria-label]="v()['nav']"
+      [attr.aria-valuenow]="uploadPct() ?? progress()?.percent ?? 0">
+      <div class="meter-fill" [style.width.%]="uploadPct() ?? progress()?.percent ?? 1"></div>
+    </div>
+    <p class="meter-text" aria-live="polite">
+      @if (uploadPct() !== null) { {{ v()['uploading'] }} {{ uploadPct() }}% }
+      @else if (reconnecting()) { {{ v()['reconnecting'] }} }
+      @else { {{ v()['measuring'] }} {{ progress()?.percent ?? 0 }}% @if (left(progress()); as l) { · {{ l }} } }
+    </p>
+  }
+  @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+</section>
+
+@if (!result() && videoUrl()) {
+  <section class="card"><ng-container [ngTemplateOutlet]="clip" /></section>
+}
+
+@if (result(); as r) {
+  <section class="card">
+    <h2>{{ v()['seen'] }}</h2>
+    <dl class="tiles">
+      <div><dt>{{ v()['t_speaker'] }}</dt><dd>{{ pct(r.coverage['speaker']) }}</dd></div>
+      <div><dt>{{ v()['t_hands'] }}</dt><dd>{{ pct(r.coverage['hands']) }}</dd></div>
+      <div><dt>{{ v()['t_gestures'] }}</dt><dd [class.none]="!r.gestures">{{ r.gestures ? r.gestures.per_minute.toFixed(0) : v()['notSeen'] }}</dd></div>
+      <div><dt>{{ v()['t_still'] }}</dt><dd [class.none]="r.still === null">{{ r.still === null ? v()['notSeen'] : pct(r.still) }}</dd></div>
+    </dl>
+    @if (r.coverage['speaker'] < 0.5) { <p class="warn">⚠ {{ v()['littleSeen'] }}</p> }
+    <p class="note">{{ v()['whoNote'] }}</p>
+  </section>
+
+  <section class="card">
+    <h2>{{ v()['karnak'] }}</h2>
+    @if (textJob()) {
+      <div class="meter"><div class="meter-fill" [class.waiting]="textProgress()?.phase === 'waiting'"
+        [style.width.%]="textProgress()?.phase === 'waiting' ? 100 : textProgress()?.percent ?? 3"></div></div>
+      <p class="meter-text">{{ textProgress()?.phase === 'waiting' ? v()['textWaiting'] : v()['textWriting'] }}
+        <button class="ghost small" (click)="stopText()">{{ v()['stop'] }}</button></p>
+    } @else if (text()) {
+      @if (text()!.summary) { <p class="lead" dir="auto">{{ text()!.summary }}</p> }
+      @if (text()!.observations.length) {
+        <ul>@for (o of text()!.observations; track $index) { <li dir="auto">{{ o }}</li> }</ul>
+      }
+      @if (text()!.removed) { <p class="note">{{ v()['removed'] }}</p> }
+      <p class="note">{{ v()['karnakNote'] }}</p>
+      @if (text()!.language !== lang() && doneJob()) { <button class="ghost small" (click)="write()">{{ v()['rewrite'] }}</button> }
+    } @else {
+      <p class="note">{{ textError() || (aiOff() ? v()['textOff'] : v()['textNone']) }}</p>
+      @if (doneJob()) { <button class="ghost small" (click)="write()">{{ v()['textGet'] }}</button> }
+    }
+  </section>
+
+  <div class="side">
+    <section class="card stick"><ng-container [ngTemplateOutlet]="clip" />
+      <h3>{{ v()['moments'] }}</h3>
+      @if (r.moments.length) {
+        <p class="note">{{ v()['momentsNote'] }}</p>
+        <ol class="moments">
+          @for (m of r.moments; track $index) {
+            <li><button class="moment" [class.on]="inMoment(m)" (click)="seek(m.start, true)">
+              <span class="when" dir="ltr">{{ clock(m.start) }}–{{ clock(m.end) }}</span>
+              <span class="what">{{ v()['m_' + m.measure] }}</span>
+              <span class="much" dir="ltr">{{ change(m.measure, m.value - m.usual) }}</span>
+            </button></li>
+          }
+        </ol>
+      } @else { <p class="note">{{ v()['noMoments'] }}</p> }
+    </section>
+
+    <section class="card">
+      <h2>{{ v()['timeline'] }}</h2>
+      <p class="note">{{ v()['timelineNote'] }}</p>
+      <div class="chart">
+        @for (g of groups(); track g.key) {
+          <h3 class="group">{{ v()['g_' + g.key] }}</h3>
+          @for (row of g.rows; track row.key) {
+            <div class="line">
+              <span class="label" [title]="v()['tip_' + row.key] || ''">{{ v()['m_' + row.key] }}</span>
+              <div class="plot" dir="ltr" (mousemove)="onHover($event)" (mouseleave)="hover.set(null)" (click)="onPick($event)">
+                <svg [attr.viewBox]="'0 0 1000 ' + rowH" preserveAspectRatio="none" aria-hidden="true">
+                  @for (band of row.bands; track $index) { <rect class="band" [attr.x]="band.x" y="0" [attr.width]="band.w" [attr.height]="rowH" /> }
+                  <line class="usual" x1="0" x2="1000" [attr.y1]="row.zero" [attr.y2]="row.zero" />
+                  <path class="data" [attr.d]="row.line" />
+                </svg>
+                <i class="head" [style.left.%]="pos(now())"></i>
+                @if (hover() !== null) { <i class="cross" [style.left.%]="pos(hover()!)"></i> }
+              </div>
+              <span class="val" dir="ltr">{{ valueAt(row.key) }}</span>
+            </div>
+          }
+        }
+        <div class="line axis">
+          <span class="label"></span>
+          <div class="plot scale" dir="ltr" tabindex="0" role="slider" [attr.aria-label]="v()['position']" aria-valuemin="0"
+            [attr.aria-valuemax]="r.duration" [attr.aria-valuenow]="now().toFixed(0)" [attr.aria-valuetext]="clock(now())"
+            (keydown)="onKey($event)" (click)="onPick($event)">
+            @for (t of ticks(); track t) { <span [style.left.%]="pos(t)">{{ clock(t) }}</span> }
+          </div>
+          <span class="val" dir="ltr">{{ clock(at()) }}</span>
+        </div>
+      </div>
+      @if (unseen().length) {
+        <p class="note">{{ v()['unseen'] }} @for (n of unseen(); track n; let last = $last) { <span>{{ v()['m_' + n] }}{{ last ? '.' : v()['comma'] }} </span>}</p>
+      }
+      <details>
+        <summary>{{ v()['numbers'] }}</summary>
+        <p class="note">{{ v()['numbersNote'] }}</p>
+        <div class="scroll"><table>
+          <thead><tr><th>{{ v()['c_measure'] }}</th><th>{{ v()['c_visible'] }}</th><th>{{ v()['c_first'] }}</th>
+            <th>{{ v()['c_middle'] }}</th><th>{{ v()['c_last'] }}</th><th>{{ v()['c_unit'] }}</th></tr></thead>
+          <tbody>
+            @for (n of allRows(); track n) {
+              <tr><td>{{ v()['m_' + n] }} @if (v()['tip_' + n]; as tip) { <small>{{ tip }}</small> }</td>
+                <td>{{ pct(r.measures[n].coverage) }}</td>
+                @for (k of [0, 1, 2]; track k) { <td><span dir="ltr">{{ third(n, k) }}</span></td> }
+                <td>{{ v()['u_' + r.measures[n].unit] }}</td></tr>
+            }
+          </tbody>
+        </table></div>
+      </details>
+    </section>
+  </div>
+}
+
+<ng-template #clip>
+  @if (videoUrl()) {
+    @if (playFail()) { <p class="warn">{{ v()['cantPlay'] }}</p> }
+    <video #player [src]="videoUrl()" controls playsinline preload="metadata" [hidden]="playFail()"
+      (timeupdate)="onTime($event)" (seeking)="onTime($event)" (error)="playFail.set(true)"></video>
+  } @else {
+    <p class="note">{{ v()['clipGone'] }}</p>
+    <button class="ghost small" (click)="again.click()">{{ v()['clipOpen'] }}</button>
+    <input #again type="file" hidden accept=".mp4,.m4v,.mov,.webm,.mkv,.avi" (change)="reopen($event)">
+  }
+</ng-template>

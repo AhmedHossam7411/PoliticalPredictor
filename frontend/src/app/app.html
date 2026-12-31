@@ -65,12 +65,17 @@
     <nav class="nav">
       <button class="nav-item" [class.active]="page() === 'analyze'"
         (click)="page.set('analyze')">{{ t().navAnalyze }}</button>
+      <button class="nav-item" [class.active]="page() === 'video'"
+        (click)="page.set('video')">{{ t().vid['nav'] }}</button>
       <button class="nav-item" [class.active]="page() === 'stakeholders'"
         (click)="page.set('stakeholders')">{{ t().panelHeading }}</button>
       <button class="nav-item" [class.active]="page() === 'guide'"
         (click)="page.set('guide')">{{ t().navGuide }}</button>
     </nav>
   </header>
+
+  <!-- ===== VIDEO page: kept alive behind the others, so an upload isn't lost ===== -->
+  <app-video [hidden]="page() !== 'video'" [active]="page() === 'video'" [lang]="lang()" [aiOff]="meta()?.llm_available === false" />
 
   <!-- ===== GUIDE page ===== -->
   @if (page() === 'guide') {

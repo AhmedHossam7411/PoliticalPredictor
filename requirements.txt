@@ -11,6 +11,9 @@ psycopg[binary]>=3.2
 # Reading uploaded PDFs (pure-Python)
 pypdf>=5
 
+# Video analysis: face and body tracking (brings OpenCV, which reads the video)
+mediapipe>=1.5,<2
+
 # NLP: lemmatization + POS for LTA matching
 spacy>=3.8
 # English model (installed via direct wheel; `spacy download` may not detect pip)

@@ -6,3 +6,4 @@ Dockerfile          text eol=lf
 deploy/**           text eol=lf
 frontend/Dockerfile text eol=lf
 frontend/nginx.conf text eol=lf
+*.task              binary

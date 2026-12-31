@@ -18,6 +18,7 @@ methodologies and returns structured, JSON-friendly results:
 | `vics.py` | All operational-code indices, consolidated from the 12 original scripts |
 | `score.py` | Integrated report + norming (High/Mod/Low vs a corpus) + validation |
 | `mock_speeches.py` | 5 labelled synthetic speeches used as norming corpus + test cases |
+| `nonverbal.py` | Face and movement analysis of a speech video (MediaPipe), and Karnak's description of it |
 | `api.py` | FastAPI HTTP layer for the Angular front-end |
 
 ## Run
@@ -48,6 +49,9 @@ uvicorn predictor.api:app --reload          # http://127.0.0.1:8000
 | GET | `/meta` | – | trait/index names + default norming corpus |
 | GET | `/mock-speeches` | – | the 5 labelled demo speeches |
 | POST | `/analyze` | `{text, norming_corpus?}` | full LTA (with bands) + VICS |
+| POST | `/video?filename=` | the video file | `{job}`; poll `/jobs/{job}` for the measurements |
+| POST | `/video/{job}/text` | `{language}` | `{job}`; Karnak's description of a finished video |
+| DELETE | `/jobs/{job}` | – | stops that job |
 | POST | `/analyze/batch` | `{texts[], norming_corpus?}` | list of analyses |
 
 `norming_corpus` is optional — omit it to band LTA traits against the bundled

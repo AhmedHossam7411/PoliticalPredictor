@@ -3,14 +3,10 @@ import { FormsModule } from '@angular/forms';
 import { KeyValuePipe, NgTemplateOutlet } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+import { API } from './api-url';
 import { LANGS, Lang } from './i18n';
+import { VideoPage } from './video';
 
-// Backend URL. Overridden in production by setting window.__API_URL__ in
-// index.html (to the deployed backend); defaults to the local dev server.
-declare global {
-  interface Window { __API_URL__?: string }
-}
-const API = window.__API_URL__ || 'http://127.0.0.1:8000';
 // Seven clearly different hues, so no two traits look alike in the text.
 const TRAIT_COLORS: Record<string, string> = {
   BACE: '#2563eb', PWR: '#dc2626', CC: '#9333ea', SC: '#f59e0b',
@@ -205,7 +201,7 @@ const toggled = (list: number[], id: number) => list.includes(id) ? list.filter(
 
 @Component({
   selector: 'app-root',
-  imports: [FormsModule, NgTemplateOutlet, KeyValuePipe],
+  imports: [FormsModule, NgTemplateOutlet, KeyValuePipe, VideoPage],
   host: { '(document:keydown.escape)': 'onEscape()' },
   templateUrl: './app.html',
   styleUrl: './app.css',
@@ -223,7 +219,7 @@ export class App {
   t = computed(() => LANGS[this.lang()]);
 
   // Top-nav page selection
-  page = signal<'analyze' | 'stakeholders' | 'guide'>('analyze');
+  page = signal<'analyze' | 'video' | 'stakeholders' | 'guide'>('analyze');
 
   // --- Login gate ---------------------------------------------------------
   authed = signal(false);
@@ -1341,6 +1337,7 @@ export class App {
   logout() {
     sessionStorage.removeItem('pp_token');
     sessionStorage.removeItem(App.STATE_KEY);
+    sessionStorage.removeItem('cortex_video');
     location.reload();  // fresh login screen (re-renders the captcha cleanly)
   }
 
