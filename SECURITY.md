@@ -34,9 +34,18 @@ How PoliticalPredictor addresses the OWASP Top 10 (2021).
 
 ## Uploaded videos
 Videos need a login, are limited to 500 MB and 60 minutes, and are stored under a random
-name in the system's temporary folder only while they are measured, then deleted. A clip
+name in the system's temporary folder while they are measured. They are then deleted, or moved
+to `videos/` if the uploader adds the video to a profile and keeps the clip (the default
+there). `videos/` is not committed. A kept clip is watched through a random address, given only
+to signed-in users and valid for six hours. A clip
 left behind by a crash is deleted at the next upload once it is six hours old. No face is
 identified, and no image is sent to the AI: it gets only the figures, as text.
+
+The body landmarks (numbers, no pictures) stay in the same folder for the CSV export and are
+deleted at the first upload after six hours. `shared/` keeps what people enter: movement
+codes, coder IDs, recording details and each profile's video results, under a video ID taken from the
+file's hash. It is committed to git, so use coder IDs instead of names, record the permission
+for each video, and keep confidential recordings' notes out of it.
 
 ## Environment variables (production)
 | Var | Purpose |

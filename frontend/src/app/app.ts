@@ -1,4 +1,4 @@
-import { Component, inject, signal, computed, effect, untracked } from '@angular/core';
+import { Component, inject, signal, computed, effect, untracked, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { KeyValuePipe, NgTemplateOutlet } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
@@ -6,6 +6,7 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { API } from './api-url';
 import { LANGS, Lang } from './i18n';
 import { VideoPage } from './video';
+import { PersonVideos } from './person-videos';
 
 // Seven clearly different hues, so no two traits look alike in the text.
 const TRAIT_COLORS: Record<string, string> = {
@@ -201,7 +202,7 @@ const toggled = (list: number[], id: number) => list.includes(id) ? list.filter(
 
 @Component({
   selector: 'app-root',
-  imports: [FormsModule, NgTemplateOutlet, KeyValuePipe, VideoPage],
+  imports: [FormsModule, NgTemplateOutlet, KeyValuePipe, VideoPage, PersonVideos],
   host: { '(document:keydown.escape)': 'onEscape()' },
   templateUrl: './app.html',
   styleUrl: './app.css',
@@ -1067,6 +1068,11 @@ export class App {
       error: (e) => { if (this.dossierFor === id) { this.dossierError.set(this.msg(e)); this.dossierLoading.set(false); } },
     });
   }
+
+  // --- Their videos -------------------------------------------------------------
+  private videoPage = viewChild(VideoPage);
+  openVideo(id: string) { this.closeDossier(); this.page.set('video'); this.videoPage()?.openSaved(id); }
+  addVideo(sid: string) { this.closeDossier(); this.page.set('video'); this.videoPage()?.startFor(sid); }
 
   // --- Editing a stakeholder's profile ------------------------------------------
   editing = signal(false);

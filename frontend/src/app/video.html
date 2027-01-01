@@ -1,12 +1,47 @@
 <p class="sub">{{ v()['intro'] }}</p>
 
 <section class="card">
+  <div class="fields">
+    <label class="field">{{ mt()['who'] }}
+      <select [disabled]="busy()" (change)="who.set($any($event.target).value)">
+        <option value="" [selected]="!who()">{{ mt()['who_choose'] }}</option>
+        <option value="new" [selected]="who() === 'new'">{{ mt()['who_new'] }}</option>
+        <option value="none" [selected]="who() === 'none'">{{ mt()['who_none'] }}</option>
+        @for (p of people(); track p.id) { <option [value]="p.id" [selected]="who() === p.id">{{ p.name }}</option> }
+      </select></label>
+    @if (who() === 'new') {
+      <label class="field">{{ mt()['newName'] }} <input dir="auto" maxlength="120" [disabled]="busy()" [value]="about()['new_name'] || ''" (input)="setAbout('new_name', $event)"></label>
+      <label class="field">{{ mt()['newRole'] }} <input dir="auto" maxlength="200" [disabled]="busy()" [value]="about()['role'] || ''" (input)="setAbout('role', $event)"></label>
+    }
+    @if (who() && who() !== 'none') {
+      <label class="field">{{ mt()['setting'] }}
+        <select [disabled]="busy()" (change)="setAbout('setting', $event)"><option value="" [selected]="!about()['setting']">{{ mt()['choose'] }}</option>
+          @for (o of settings; track o) { <option [value]="o" [selected]="about()['setting'] === o">{{ mt()['setting_' + o] }}</option> }</select></label>
+      <label class="field">{{ mt()['permission'] }}
+        <select [disabled]="busy()" (change)="setAbout('permission', $event)"><option value="" [selected]="!about()['permission']">{{ mt()['choose'] }}</option>
+          @for (o of permissions; track o) { <option [value]="o" [selected]="about()['permission'] === o">{{ mt()['permission_' + o] }}</option> }</select></label>
+      <label class="field">{{ mt()['date'] }} <input type="date" [disabled]="busy()" [value]="about()['date'] || ''" (input)="setAbout('date', $event)"></label>
+      <label class="field">{{ mt()['source'] }} <input dir="auto" maxlength="300" [disabled]="busy()" [value]="about()['source'] || ''" (input)="setAbout('source', $event)"></label>
+    }
+  </div>
+  @if (who() === 'new') { <p class="note">{{ mt()['newHint'] }}</p> }
+  @if (who() && who() !== 'none') {
+    <p class="note">{{ mt()['whoHint'] }}</p>
+    <label class="body-toggle"><input type="checkbox" [disabled]="busy()" [checked]="keep()" (change)="keep.set($any($event.target).checked)"> {{ mt()['keep'] }}</label>
+    <p class="note">{{ mt()['keepHint'] }}</p>
+    @if (result() && !result()!.speaker && !busy()) {
+      <p><button class="ghost" [disabled]="!named()" (click)="addToProfile()">{{ mt()['addNow'] }}</button></p>
+      <p class="note">{{ mt()['addNowHint'] }}</p>
+    }
+  }
   <div class="row">
-    <button (click)="file.click()" [disabled]="busy()">{{ result() ? v()['another'] : v()['choose'] }}</button>
+    <button (click)="file.click()" [disabled]="busy() || !ready()">{{ result() ? v()['another'] : v()['choose'] }}</button>
     <input #file type="file" hidden accept=".mp4,.m4v,.mov,.webm,.mkv,.avi" (change)="choose($event)">
     @if (busy()) { <button class="ghost" (click)="stop()">{{ v()['stop'] }}</button> }
     @if (name()) { <strong class="name" dir="auto">{{ name() }}</strong> }
   </div>
+  @if (!ready()) { <p class="note">{{ mt()['whoFirst'] }}</p> }
+  @if (result()?.speaker) { <p>✓ {{ mt()['inProfile'].replace('{name}', speakerName() || result()!.speaker!) }}</p> }
   <p class="note">{{ v()['hint'] }}</p>
   @if (busy()) {
     <div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" [attr.aria-label]="v()['nav']"
@@ -77,6 +112,7 @@
       } @else { <p class="note">{{ v()['noMoments'] }}</p> }
     </section>
 
+    <div>
     <section class="card">
       <h2>{{ v()['timeline'] }}</h2>
       <p class="note">{{ v()['timelineNote'] }}</p>
@@ -127,16 +163,30 @@
             }
           </tbody>
         </table></div>
+        <p class="note">{{ v()['facsNote'] }}</p>
       </details>
     </section>
+    @if (r.movement && r.video_id) {
+      <app-movement [lang]="lang()" [data]="r.movement" [source]="r.source ?? null" [videoId]="r.video_id" [job]="doneJob()"
+        [length]="r.duration" [now]="now()" [speaker]="r.speaker ?? ''" [speakerName]="speakerName()" (play)="replay($event)" />
+    }
+    </div>
   </div>
 }
 
 <ng-template #clip>
   @if (videoUrl()) {
     @if (playFail()) { <p class="warn">{{ v()['cantPlay'] }}</p> }
-    <video #player [src]="videoUrl()" controls playsinline preload="metadata" [hidden]="playFail()"
-      (timeupdate)="onTime($event)" (seeking)="onTime($event)" (error)="playFail.set(true)"></video>
+    <div class="screen">
+      <video #player [src]="videoUrl()" controls playsinline preload="metadata" [hidden]="playFail()" (play)="follow()"
+        (timeupdate)="onTime($event)" (seeking)="onTime($event)" (error)="playFail.set(true)"></video>
+      <canvas #overlay aria-hidden="true"></canvas>
+    </div>
+    @if (result()?.movement && !playFail()) {
+      <label class="note body-toggle"><input type="checkbox" [checked]="drawBody()" (change)="toggleBody($event)"> {{ mt()['skeleton'] }}</label>
+      @if (drawBody()) { <p class="note">{{ mt()['skeletonNote'] }}</p> }
+      @if (drawMsg()) { <p class="note">{{ drawMsg() }}</p> }
+    }
   } @else {
     <p class="note">{{ v()['clipGone'] }}</p>
     <button class="ghost small" (click)="again.click()">{{ v()['clipOpen'] }}</button>

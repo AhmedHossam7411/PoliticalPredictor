@@ -30,7 +30,10 @@ from . import context as ctx
 from . import entities
 from . import ingroup
 from . import labels_sync
+from . import movement
+from . import movement_store
 from . import nonverbal
+from . import videos
 from .extract import ExtractError, MAX_BYTES, extract_text
 from .highlight import scorer_spans
 from .speeches import split_speeches
@@ -356,8 +359,11 @@ def add_stakeholder_endpoint(req: NewStakeholder, user: str = Depends(auth.requi
 @app.delete("/stakeholders/{sid}")
 def delete_stakeholder_endpoint(sid: str, user: str = Depends(auth.require_auth)) -> dict:
     """Remove a stakeholder from the panel."""
+    built_in = any(s["id"] == sid for s in stk._BUILTIN)
     if not stk.delete_stakeholder(sid):
         raise HTTPException(status_code=404, detail="No such stakeholder.")
+    if not built_in:  # a built-in one can be restored, videos and all
+        videos.remove_speaker(sid)
     return {"deleted": sid}
 
 
@@ -495,6 +501,7 @@ def analyze_stakeholders(req: AnalyzeRequest, user: str = Depends(auth.require_a
 # or another tab doesn't lose them. The page polls GET /jobs/{id}.
 import threading as _threading
 import time as _time
+import hashlib as _hashlib
 import tempfile as _tempfile
 import uuid as _uuid
 from pathlib import Path as _Path
@@ -587,7 +594,9 @@ def stop_job(job_id: str, user: str = Depends(auth.require_auth)) -> dict:
 
 
 # --- Video: face and movement analysis --------------------------------------
-# The clip is kept in a temporary folder only while it is being measured.
+# The clip is kept in a temporary folder only while it is being measured. The body
+# landmarks (numbers, no pictures) stay there for up to six hours, for the skeleton
+# drawing and the CSV export.
 _VIDEO_DIR = _Path(_tempfile.gettempdir()) / "cortex_video"
 
 
@@ -601,23 +610,97 @@ def _clear_old_videos() -> None:
             pass
 
 
-def _measure_video(job: dict, path: _Path) -> dict:
+class VideoAbout(BaseModel):
+    """Who is in a video, chosen by the person uploading it, and what the framework wants
+    recorded about it. Without a speaker the video joins nobody's profile."""
+    speaker: str = ""
+    new_name: str = Field("", max_length=120)
+    role: str = Field("", max_length=200)
+    setting: str = ""
+    permission: str = ""
+    date: str = ""
+    source: str = Field("", max_length=300)
+    keep: bool = True
+    language: str = "en"
+
+    def named(self) -> bool:
+        return bool(self.speaker or self.new_name.strip())
+
+
+def _check_about(about: VideoAbout) -> None:
+    if not about.named():
+        return
+    if about.speaker and not any(s["id"] == about.speaker for s in stk.STAKEHOLDERS):
+        raise HTTPException(status_code=404, detail="video-no-person")
+    if not about.setting or not about.permission:
+        raise HTTPException(status_code=422, detail="code-details")
+    _coding(movement_store.clean_recording, about.model_dump(include={"setting", "permission", "date", "source"}))
+
+
+def _speaker_of(about: VideoAbout) -> str:
+    """The stakeholder's ID; a new name is added to the panel, unless they are on it already."""
+    if about.speaker:
+        return about.speaker
+    name = " ".join(about.new_name.split())
+    same = lambda s: name.casefold() in {str(stk.localized(s, lang)["name"]).casefold() for lang in ("en", "ar")}
+    if found := next((s for s in stk.STAKEHOLDERS if same(s)), None):
+        return found["id"]
+    if removed := next((s for s in stk.REMOVED_BUILTINS if same(s)), None):
+        stk.restore_stakeholder(removed["id"])
+        return removed["id"]
+    stk.add_stakeholder({"name": name, "role": about.role}, language=about.language)
+    return next(s["id"] for s in reversed(stk.STAKEHOLDERS) if s["name"] == name)
+
+
+def _add_to_profile(video_id: str, about: VideoAbout, title: str, result: dict,
+                    clip: _Path | None = None, raw: _Path | None = None) -> str:
+    speaker = _speaker_of(about)
+    details = about.model_dump(include={"setting", "permission", "date", "source"})
+    movement_store.save_recording(video_id, {**movement_store.record(video_id).get("recording", {}),
+                                             **{k: v for k, v in details.items() if v}})
+    videos.save(video_id, speaker, title, result, clip, raw)
+    return speaker
+
+
+def _measure_video(job: dict, path: _Path, video_id: str, about: VideoAbout, title: str) -> dict:
+    raw = _VIDEO_DIR / f"{job['id']}.npz"
     try:
-        return nonverbal.analyze(str(path), lambda p: job.__setitem__("progress", p),
-                                 lambda: job["status"] != "running")
+        known = videos.get(video_id)
+        if known and known.get("algorithm") == movement.ALGORITHM_VERSION and videos.landmarks(video_id).exists():
+            result = known["result"]  # the same file, measured before by the same rules
+        else:
+            result = {**nonverbal.analyze(str(path), lambda p: job.__setitem__("progress", p),
+                                          lambda: job["status"] != "running", raw_to=raw), "video_id": video_id}
+        if job["status"] != "running":
+            raise llm.Stopped("The video analysis was stopped.")
+        if about.named():
+            speaker = _add_to_profile(video_id, about, title, result, path if about.keep else None, raw)
+            return {**result, "speaker": speaker}
+        return {**result, "speaker": known["speaker"] if known else None}
     except nonverbal.VideoError as exc:
         raise HTTPException(status_code=422, detail=exc.code) from exc
     finally:
         path.unlink(missing_ok=True)
 
 
+def _not_someone_elses(video_id: str, about: VideoAbout) -> None:
+    known = videos.get(video_id)
+    if known and about.named() and known["speaker"] != about.speaker:
+        name = next((s["name"] for s in stk.public_list(about.language) if s["id"] == known["speaker"]), "")
+        if name.casefold() != " ".join(about.new_name.split()).casefold():
+            raise HTTPException(status_code=409, detail="video-other-person")
+
+
 @app.post("/video")
-async def video_start(filename: str, request: Request, user: str = Depends(auth.require_auth)) -> dict:
+async def video_start(filename: str, request: Request, about: VideoAbout = Depends(),
+                      user: str = Depends(auth.require_auth)) -> dict:
     """Measure the speaker's face and movements in an uploaded video (the file is the raw
-    body). Poll GET /jobs/{id}; then POST /video/{id}/text for Karnak's description."""
+    body), and add it to the named speaker's profile. Poll GET /jobs/{id}; then POST
+    /video/{id}/text for Karnak's description."""
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in nonverbal.EXTENSIONS:
         raise HTTPException(status_code=422, detail="video-type")
+    _check_about(about)
     size = request.headers.get("content-length", "")
     if size.isdigit() and int(size) > nonverbal.MAX_BYTES:
         raise HTTPException(status_code=413, detail="video-too-big")
@@ -625,17 +708,78 @@ async def video_start(filename: str, request: Request, user: str = Depends(auth.
     _clear_old_videos()
     path = _VIDEO_DIR / f"{_uuid.uuid4().hex}.{ext}"
     try:
-        total = 0
+        total, digest = 0, _hashlib.sha256()
         with open(path, "wb") as out:
             async for chunk in request.stream():
                 total += len(chunk)
+                digest.update(chunk)
                 if total > nonverbal.MAX_BYTES:
                     raise HTTPException(status_code=413, detail="video-too-big")
                 await run_in_threadpool(out.write, chunk)
-        return {"job": _start_job("video", _measure_video, path, with_job=True)}
+        video_id = digest.hexdigest()[:12]
+        _not_someone_elses(video_id, about)
+        return {"job": _start_job("video", _measure_video, path, video_id, about,
+                                  videos.clean_title(filename), with_job=True)}
     except BaseException:  # refused, or the browser went away mid-upload
         path.unlink(missing_ok=True)
         raise
+
+
+def _finished_video(some_id: str) -> dict:
+    """The result of a finished job, or of a video on file (both IDs work)."""
+    job = _JOBS.get(some_id)
+    if job and job["kind"] == "video" and job["status"] == "done":
+        return job["result"]
+    if movement_store.VIDEO_ID.fullmatch(some_id) and (rec := videos.get(some_id)):
+        return rec["result"]
+    raise HTTPException(status_code=404, detail="video-gone")
+
+
+@app.post("/video/{job_id}/profile")
+def video_to_profile(job_id: str, about: VideoAbout, title: str = "", user: str = Depends(auth.require_auth)) -> dict:
+    """Add a finished analysis to someone's profile afterwards. Its clip is already deleted."""
+    if not about.named():
+        raise HTTPException(status_code=422, detail="video-no-person")
+    _check_about(about)
+    result = _finished_video(job_id)
+    _not_someone_elses(result["video_id"], about)
+    clean = {k: v for k, v in result.items() if k != "speaker"}
+    return {"speaker": _add_to_profile(result["video_id"], about, videos.clean_title(title), clean,
+                                       raw=_VIDEO_DIR / f"{job_id}.npz")}
+
+
+@app.get("/stakeholders/{sid}/videos")
+def stakeholder_videos(sid: str, user: str = Depends(auth.require_auth)) -> dict:
+    """This person's videos and their usual movement level in each kind of setting."""
+    return videos.portfolio(sid)
+
+
+@app.get("/videos/{video_id}")
+def video_on_file(video_id: str, user: str = Depends(auth.require_auth)) -> dict:
+    """A video on file: its whole result, and an address to watch the clip if it is here."""
+    rec = _coding(videos.get, video_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="video-gone")
+    key = videos.ticket(video_id)
+    return {"title": rec["title"], "result": {**rec["result"], "speaker": rec["speaker"]},
+            "clip": f"/videos/clip/{key}" if key else None}
+
+
+@app.get("/videos/clip/{key}")
+def video_clip(key: str):
+    """The clip itself. No login header (a <video> can't send one): the address is the key,
+    handed out only to signed-in users and valid for a few hours."""
+    from fastapi.responses import FileResponse
+    path = videos.clip_for(key)
+    if not path:
+        raise HTTPException(status_code=404, detail="video-gone")
+    kinds = {".webm": "video/webm", ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"}
+    return FileResponse(path, media_type=kinds.get(path.suffix, "video/mp4"), headers={"Cache-Control": "private, no-store"})
+
+
+@app.delete("/videos/{video_id}")
+def video_remove(video_id: str, user: str = Depends(auth.require_auth)) -> dict:
+    return {"removed": _coding(videos.remove, video_id)}
 
 
 class VideoTextRequest(BaseModel):
@@ -654,10 +798,90 @@ def _video_text(result: dict, language: str) -> dict:
 @app.post("/video/{job_id}/text")
 def video_text(job_id: str, req: VideoTextRequest, user: str = Depends(auth.require_auth)) -> dict:
     """Karnak describes the measurements of a finished video job, in the page's language."""
-    job = _JOBS.get(job_id)
-    if job is None or job["kind"] != "video" or job["status"] != "done":
-        raise HTTPException(status_code=404, detail="video-gone")
-    return {"job": _start_job("video-text", _video_text, job["result"], req.language)}
+    return {"job": _start_job("video-text", _video_text, _finished_video(job_id), req.language)}
+
+
+# --- Movement coding: raw landmarks, people's codes, speaker baselines ---------
+def _raw_landmarks(job_id: str) -> dict:
+    # The ID must be one of our jobs, or have a video ID's form, before it becomes a path.
+    places = [_VIDEO_DIR / f"{job_id}.npz"] if _JOBS.get(job_id, {}).get("kind") == "video" else []
+    if movement_store.VIDEO_ID.fullmatch(job_id):
+        places.append(videos.landmarks(job_id))
+        done = (_JOBS.get(job_id, {}).get("result") or {}).get("video_id")
+        if done:
+            places.append(videos.landmarks(done))
+    for place in places:
+        try:
+            return movement.load_raw(place)
+        except OSError:
+            pass
+    raise HTTPException(status_code=404, detail="video-gone")
+
+
+@app.get("/video/{job_id}/landmarks.csv")
+def video_landmarks(job_id: str, user: str = Depends(auth.require_auth)):
+    """The raw body landmarks, a row per landmark per frame."""
+    from fastapi.responses import StreamingResponse
+    return StreamingResponse(movement.landmarks_csv(_raw_landmarks(job_id)), media_type="text/csv")
+
+
+@app.get("/video/{job_id}/skeleton")
+def video_skeleton(job_id: str, user: str = Depends(auth.require_auth)) -> dict:
+    """Shoulder, arm and hand points per frame, to draw over the clip and check the tracking."""
+    return movement.skeleton(_raw_landmarks(job_id))
+
+
+class CodeRequest(BaseModel):
+    coder: str
+    event: dict
+    code: dict
+
+
+class AdviceRequest(BaseModel):
+    events: list[dict] = Field(..., max_length=5000)
+
+
+def _coding(fn, *args):
+    """Run a movement_store call; a value outside the codebook is a 422 naming the field."""
+    try:
+        return fn(*args)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"code-{exc}") from exc
+
+
+@app.get("/movement/{video_id}")
+def movement_view(video_id: str, coder: str = "", user: str = Depends(auth.require_auth)) -> dict:
+    """Recording details, this coder's codes, and agreement between coders."""
+    return _coding(movement_store.view, video_id, coder)
+
+
+@app.put("/movement/{video_id}/codes")
+def movement_code(video_id: str, req: CodeRequest, user: str = Depends(auth.require_auth)) -> dict:
+    _coding(movement_store.save_code, video_id, req.coder, req.event, req.code)
+    return _coding(movement_store.view, video_id, req.coder)
+
+
+@app.delete("/movement/{video_id}/codes/{event_id}")
+def movement_uncode(video_id: str, event_id: str, coder: str, user: str = Depends(auth.require_auth)) -> dict:
+    movement_store.delete_code(video_id, coder, event_id)
+    return _coding(movement_store.view, video_id, coder)
+
+
+@app.put("/movement/{video_id}/recording")
+def movement_recording(video_id: str, details: dict, user: str = Depends(auth.require_auth)) -> dict:
+    return _coding(movement_store.save_recording, video_id, details)
+
+
+@app.get("/movement/{video_id}/compare")
+def movement_compare(video_id: str, user: str = Depends(auth.require_auth)) -> dict:
+    """Against the same speaker's other videos on file."""
+    return _coding(videos.compare, video_id)
+
+
+@app.post("/movement/advice")
+def movement_advice(req: AdviceRequest, user: str = Depends(auth.require_auth)) -> dict:
+    """What people's earlier checks of similar movements suggest about these."""
+    return movement.learn(movement_store.examples(), req.events)
 
 
 @app.post("/analyze/llm")

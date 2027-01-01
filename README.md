@@ -62,20 +62,46 @@ takes several minutes; the dictionary results come back at once.
 
 The "Analyze video" page follows a speaker's face, head, hands and posture through a clip
 (MP4, MOV, WebM, MKV or AVI, up to 500 MB and 60 minutes). MediaPipe does the tracking on
-the same computer, and the uploaded copy is deleted as soon as it has been measured. The
+the same computer, and the uploaded copy is deleted once measured, unless it is kept for a profile. The
 page shows the clip beside a timeline of each measure and the moments that stand out;
 Karnak then describes the measurements in words, without having seen the video.
 
 - It reports visible behaviour, never feelings, honesty or intentions.
-- "Usual" means the speaker's own usual level *in that clip*. There is no comparison yet
-  with their other videos or with other leaders, and no link to the words being said.
+- On the timeline, "usual" means the speaker's own usual level *in that clip*. There is no
+  link yet to the words being said.
 - It does not recognize people: a close-up of someone else is counted as the speaker.
 - Thresholds were set on two public speech clips; they are not validated measures.
 - An ordinary laptop needs roughly as long as the video itself.
 
-The code is `predictor/nonverbal.py`, the models are in `predictor/video_models/`
+### Movement events
+
+Following the project's *Multimodal Behavioural Analysis Framework* (its priorities 1 to 3),
+Cortex proposes arm movements, nods and head shakes with their time, direction, height,
+reach and path, and **people** check and code them. The computer never fills in Laban
+Effort or Shape, a gesture category or a meaning. `docs/movement-codebook.md` is the coding
+manual; it is a proposed research standard, not an official Laban one.
+
+- **Coding:** each coder uses an ID (not a name) and works without seeing the others' codes.
+  Agreement is Krippendorff's alpha. Codes are in `shared/movement_codes.json`, so git
+  carries them to other coders.
+- **In stakeholder profiles:** whoever uploads a video says who is speaking, and it joins that
+  person's profile; someone new is added to the panel. Results go to `shared/videos/`, one
+  file per video, and travel through git. Clips and raw landmarks stay in `videos/` on the
+  computer that analyzed them (not committed), and only if kept.
+- **Usual level:** each video is compared with at least three others of the same person in the
+  same setting. This is recalculated whenever a video is added or an event is checked.
+- **Learning:** people's checks are examples, as in the context check. From 20 checked events
+  (5 or more of each answer) Cortex advises on similar movements, but only if hiding each
+  example in turn shows the advice beats guessing. No model is trained, and advice never
+  changes a figure.
+- **Checking the tracking:** the tracked points can be drawn on the clip, and the raw
+  landmarks and the events exported as CSV.
+- **Not covered yet:** matching words, voice, audiences, and meetings of several people.
+
+The code is `predictor/nonverbal.py` (face and tracking), `predictor/movement.py` (events,
+codebook, agreement, learning), `predictor/movement_store.py` and `predictor/videos.py` (profiles); the models are in `predictor/video_models/`
 (MediaPipe face and pose landmarkers, Apache 2.0), and the tests are in
-`tests/test_nonverbal.py`. From the command line:
+`tests/test_nonverbal.py` `tests/test_movement.py` and `tests/test_videos.py`. From the command line:
 `python -m predictor.nonverbal path/to/clip.mp4`.
 
 ## Context-check examples, shared through git

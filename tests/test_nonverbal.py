@@ -191,7 +191,7 @@ class Api(unittest.TestCase):
         self.assertEqual(self.http.post("/video/nope/text", json={}).status_code, 404)
 
     def test_stopping(self):
-        def slow(path, progress, stopped):
+        def slow(path, progress, stopped, raw_to=None):
             while not stopped():
                 progress({"percent": 5, "eta_seconds": 9})
                 time.sleep(0.01)

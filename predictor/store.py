@@ -24,6 +24,9 @@ from pathlib import Path
 # stakeholders, removed ones, profile edits and saved speeches (with the statements
 # saved from the analysis) to every other computer, like the context examples.
 _SHARED = Path(__file__).resolve().parent.parent / "shared"
+# Where movement codes and video results go: shared/ too, unless a host keeps its data
+# elsewhere (the Docker kit uses a volume, because the image itself is replaced on updates).
+_DATA = Path(os.environ["CORTEX_DATA"]) / "shared" if os.environ.get("CORTEX_DATA") else _SHARED
 _JSON_PATH = _SHARED / "custom_stakeholders.json"
 _HIDDEN_PATH = _SHARED / "hidden_stakeholders.json"
 _SPEECHES_PATH = _SHARED / "stakeholder_speeches.json"

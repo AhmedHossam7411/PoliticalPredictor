@@ -1,11 +1,13 @@
 """Face and movement analysis of a speech video, with MediaPipe on this computer.
 
 What it does with a clip:
-  1. reads about FPS frames per second (OpenCV decodes the video; no separate ffmpeg);
-  2. finds the speaker's face in each frame and measures it (MediaPipe face landmarker);
-  3. finds the shoulders and hands in the area around that face (pose landmarker);
+  1. reads about 10 frames per second (OpenCV decodes the video; no separate ffmpeg);
+  2. finds the speaker's face in every other frame and measures it (face landmarker);
+  3. follows the body in the area around that face in every frame (pose landmarker);
   4. compares each moment with the rest of the same clip, and lists the moments that
      stand out, with their times.
+  5. passes the body landmarks to movement.py, which proposes movement events for people
+     to check and code.
 `write_up` then hands those figures, as text, to Karnak, which cannot see the video.
 
 It reports behaviour that can be seen ("brow lowered more than usual at 2:14"), never
@@ -21,6 +23,7 @@ Camera work is the main source of error, so:
   * frames with no clear speaker are left out, and the result says how many there were.
 It cannot tell who a face belongs to: a close-up of someone else counts as the speaker.
 Blinks are not reported: most are too short to catch at this frame rate.
+MediaPipe's face scores are geometry, not FACS coding, which needs trained coders.
 """
 from __future__ import annotations
 
@@ -33,13 +36,13 @@ from typing import Callable
 
 import numpy as np
 
-from . import llm
+from . import llm, movement
 
 MODELS = Path(__file__).resolve().parent / "video_models"
 EXTENSIONS = {"mp4", "m4v", "mov", "webm", "mkv", "avi"}
 MAX_BYTES = 500 * 1024 * 1024  # also in frontend/src/app/video.ts and frontend/nginx.conf
 MAX_SECONDS = 60 * 60
-FPS = 5.0
+FPS = 5.0              # face measurements; the body is followed at movement.FPS, twice this
 WIDTH = 1280           # wider frames are shrunk to this width before measuring
 MIN_FACE = 48          # smallest face measured, in pixels across; smaller ones are too blurred
 CROWD = 4              # this many faces of similar size is an audience, not a speaker
@@ -177,12 +180,22 @@ class _Tracker:
         self.face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
             base_options=model("face_landmarker.task"), num_faces=CROWD,
             output_face_blendshapes=True, output_facial_transformation_matrixes=True))
-        self.pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-            base_options=model("pose_landmarker_full.task")))
+        # Video mode follows the body from frame to frame: steadier and faster than looking
+        # afresh each time. It needs an unmoving view, so each shot gets its own follower.
+        options = vision.PoseLandmarkerOptions(base_options=model("pose_landmarker_full.task"),
+                                               running_mode=vision.RunningMode.VIDEO)
+        self._new_pose = lambda: vision.PoseLandmarker.create_from_options(options)
+        self.pose = None
+        self.view: tuple | None = None   # the part of the picture the body is followed in
+
+    def new_shot(self):
+        if self.pose:
+            self.pose.close()
+        self.pose = self.view = None
 
     def close(self):
         self.face.close()
-        self.pose.close()
+        self.new_shot()
 
     @staticmethod
     def _image(rgb):
@@ -254,29 +267,44 @@ class _Tracker:
                "brow_lower": 50 * (b["browDownLeft"] + b["browDownRight"]),
                "brow_raise": 100 * (b["browInnerUp"] + b["browOuterUpLeft"] + b["browOuterUpRight"]) / 3,
                "lip_press": 50 * (b["mouthPressLeft"] + b["mouthPressRight"])}
-        out.update(self._body(rgb, box))
         return out
 
-    def _body(self, rgb, box) -> dict:
-        """Shoulders and wrists in pixels, looked for only around the speaker's face."""
-        h, w = rgb.shape[:2]
+    def follow(self, img, box: tuple, t: float) -> tuple[np.ndarray, np.ndarray] | None:
+        """The speaker's 33 body landmarks around the face at `box`: (x, y, z, visibility,
+        presence) as shares of the whole picture, and the model's estimate in metres."""
+        h, w = img.shape[:2]
         fw, fh, cx = box[2] - box[0], box[3] - box[1], (box[0] + box[2]) / 2
-        x0, x1 = int(max(0, cx - 4 * fw)), int(min(w, cx + 4 * fw))
-        y0, y1 = int(max(0, box[1] - fh)), int(min(h, box[3] + 5 * fh))
-        res = self.pose.detect(self._image(rgb[y0:y1, x0:x1]))
+        if self.view:
+            vx, vy, vw = self.view[4:]
+            if abs(cx - vx) > 1.5 * fw or abs(box[1] - vy) > 1.5 * fh or not 0.6 < fw / vw < 1.6:
+                self.new_shot()  # the camera zoomed or panned away from this view
+        if not self.view:
+            self.view = (int(max(0, cx - 4 * fw)), int(max(0, box[1] - fh)),
+                         int(min(w, cx + 4 * fw)), int(min(h, box[3] + 5 * fh)), cx, box[1], fw)
+            self.pose = self._new_pose()
+        x0, y0, x1, y1 = self.view[:4]
+        res = self.pose.detect_for_video(self._image(img[y0:y1, x0:x1, ::-1]), int(t * 1000))
         if not res.pose_landmarks:
-            return {}
-        lm = res.pose_landmarks[0]
+            return None
+        lm = np.array([(p.x, p.y, p.z, p.visibility or 0, p.presence or 0) for p in res.pose_landmarks[0]])
+        lm[:, 0] = (x0 + lm[:, 0] * (x1 - x0)) / w
+        lm[:, 1] = (y0 + lm[:, 1] * (y1 - y0)) / h
+        lm[:, 2] *= (x1 - x0) / w
+        x, y = lm[0, 0] * w, lm[0, 1] * h
+        if not (box[0] - fw / 2 < x < box[2] + fw / 2 and box[1] - fh / 2 < y < box[3] + fh / 2):
+            return None  # someone else's body
+        return lm, np.array([(p.x, p.y, p.z) for p in res.pose_world_landmarks[0]])
+
+    @staticmethod
+    def body(lm: np.ndarray, box: tuple, w: int, h: int) -> dict:
+        """Head, shoulder and wrist figures from the landmarks, in shoulder widths."""
+        fw = box[2] - box[0]
 
         def at(k):
-            return (x0 + lm[k].x * (x1 - x0), y0 + lm[k].y * (y1 - y0))
+            return (float(lm[k, 0]) * w, float(lm[k, 1]) * h)
 
         def seen(k):
-            x, y = at(k)
-            return (lm[k].visibility or 0) > 0.6 and 0 <= x < w and 0 <= y < h
-        nose = at(0)
-        if not (box[0] - fw / 2 < nose[0] < box[2] + fw / 2 and box[1] - fh / 2 < nose[1] < box[3] + fh / 2):
-            return {}  # someone else's body
+            return lm[k, 3] > movement.SEEN and 0 <= lm[k, 0] < 1 and 0 <= lm[k, 1] < 1
         if not (seen(11) and seen(12)):
             return {}
         left, right = at(11), at(12)
@@ -478,22 +506,31 @@ def summarize(samples: list[dict], duration: float) -> dict:
 
 
 def track(path: str, progress: Callable[[dict], None] | None = None,
-          stopped: Callable[[], bool] | None = None) -> tuple[list[dict], float]:
-    """Measure every sampled frame. `progress` is told {percent, eta_seconds}; when
+          stopped: Callable[[], bool] | None = None) -> tuple[list[dict], float, movement.Poses]:
+    """Measure every sampled frame: face and body figures FPS times a second, and the body's
+    landmarks movement.FPS times a second. `progress` is told {percent, eta_seconds}; when
     `stopped` says so, the work ends with llm.Stopped."""
     samples: list[dict] = []
     tracker = _Tracker()
     thumb, prev, shot, duration, began = None, None, 0, 0.0, time.time()
-    searched = -SEARCH_EVERY
+    searched, faced = -SEARCH_EVERY, -1.0
+    poses = movement.Poses()
     try:
-        with closing(frames(path)) as source:  # so the file is free to delete afterwards
+        with closing(frames(path, movement.FPS)) as source:  # so the file is free to delete afterwards
             for t, duration, img in source:
                 if stopped and stopped():
                     raise llm.Stopped("The video analysis was stopped.")
                 now = _thumb(img)
                 if thumb is not None and is_cut(thumb, now):
-                    shot, prev, searched = shot + 1, None, -SEARCH_EVERY
+                    shot, prev, searched, faced = shot + 1, None, -SEARCH_EVERY, -1.0
+                    tracker.new_shot()
                 thumb = now
+                poses.size = (img.shape[1], img.shape[0])
+                if t - faced < 0.75 / FPS:  # between two looks at the face, follow only the body
+                    found = tracker.follow(img, prev, t) if prev and samples[-1]["status"] == "ok" else None
+                    poses.add(t, shot, *(found or (None, None)))
+                    continue
+                faced = t
                 thorough = t - searched >= SEARCH_EVERY
                 s = tracker.measure(img, prev, thorough)
                 if thorough and s["status"] != "ok":
@@ -501,9 +538,14 @@ def track(path: str, progress: Callable[[dict], None] | None = None,
                 if prev and s["status"] == "unclear":
                     # The face jumped: a cut between similar pictures. Judge it afresh.
                     shot, s = shot + 1, tracker.measure(img, None)
+                    tracker.new_shot()
                 # A face lost for a moment (turned away) is picked up where it was; "prev"
                 # is dropped at the next cut.
                 prev = s.pop("box", prev)
+                found = tracker.follow(img, prev, t) if s["status"] == "ok" else None
+                poses.add(t, shot, *(found or (None, None)))
+                if found:
+                    s.update(tracker.body(found[0], prev, *poses.size))
                 samples.append({"t": t, "shot": shot, **s})
                 if progress and duration:
                     spent = time.time() - began
@@ -511,14 +553,44 @@ def track(path: str, progress: Callable[[dict], None] | None = None,
                               "eta_seconds": int(spent * max(0.0, duration - t) / t) if t > 1 else None})
     finally:
         tracker.close()
-    return samples, duration
+    return samples, duration, poses
 
 
 def analyze(path: str, progress: Callable[[dict], None] | None = None,
-            stopped: Callable[[], bool] | None = None) -> dict:
-    """Everything the page shows about a video, except Karnak's write-up."""
-    samples, duration = track(path, progress, stopped)
-    return summarize(samples, duration)
+            stopped: Callable[[], bool] | None = None, raw_to: str | Path | None = None) -> dict:
+    """Everything the page shows about a video, except Karnak's write-up. The raw landmarks
+    are saved to `raw_to` (.npz) if given."""
+    source = facts(path)
+    samples, duration, poses = track(path, progress, stopped)
+    if raw_to:
+        movement.save_raw(raw_to, poses)
+    moves = movement.propose(poses.arrays())
+    # A hand the follower lost to someone else's arm must not count as the speaker's.
+    for e in moves["events"]:
+        if "tracking_jump" in e["limits"]:
+            side = e["laterality"].lower()
+            for s in samples:
+                if e["start"] - 0.15 <= s["t"] <= e["end"] + 0.15 and side in s.get("hands", {}):
+                    s["hands"] = {k: v for k, v in s["hands"].items() if k != side}
+    result = summarize(samples, duration)
+    result["movement"] = moves
+    if result["gestures"] and moves["profile"]["gpm"] is not None:
+        result["gestures"]["per_minute"] = moves["profile"]["gpm"]  # one count, not two that disagree
+    result["source"] = source
+    return result
+
+
+def facts(path: str) -> dict:
+    """What the file itself says about the recording."""
+    import cv2
+    cap = cv2.VideoCapture(path)
+    try:
+        rate = cap.get(cv2.CAP_PROP_FPS)
+        return {"fps": round(rate, 2) if 1 <= rate <= 240 else None,
+                "width": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), "height": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                "sampled_fps": movement.FPS}
+    finally:
+        cap.release()
 
 
 # --------------------------------------------------------------------------- #

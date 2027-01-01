@@ -19,3 +19,4 @@ VICS Code/
 __MACOSX/
 # Kit settings (secrets) and bundles never go into the build context.
 deploy/
+/videos

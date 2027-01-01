@@ -1,0 +1,208 @@
+<section class="card">
+  <h2>{{ t()['events'] }}</h2>
+  <p class="warn">{{ t()['standard'] }}</p>
+  <p class="note">{{ t()['eventsNote'] }}</p>
+  <div class="tools">
+    <label>{{ t()['coder'] }} <input class="coder" dir="ltr" maxlength="12" [value]="coder()" (change)="setCoder($event)" [title]="t()['coderHint']"></label>
+    <label class="check" [title]="t()['blindNote']"><input type="checkbox" [checked]="blind()" (change)="setBlind($event)"> {{ t()['blind'] }}</label>
+  </div>
+  @if (!coder()) { <p class="note">{{ t()['coderHint'] }}</p> }
+  @if (blind()) { <p class="note">{{ t()['blindNote'] }}</p> }
+  <div class="tools" role="group" [attr.aria-label]="t()['events']">
+    @for (f of filters; track f) {
+      <button class="ghost small" [class.on]="filter() === f" [attr.aria-pressed]="filter() === f" (click)="filter.set(f); shown.set(30)">{{ t()['f_' + f] }}</button>
+    }
+    <button class="ghost small end" (click)="add()">{{ t()['add'] }}</button>
+  </div>
+  @if (error() && !open()) { <p class="error" role="alert">{{ error() }}</p> }
+
+  <ol class="events">
+    @for (e of listed().slice(0, shown()); track e.id) {
+      <li><button class="event" [class.on]="open()?.id === e.id" [attr.aria-expanded]="open()?.id === e.id" (click)="pick(e)">
+        <span class="when" dir="ltr">{{ clock(e.start) }}</span>
+        <span><strong>{{ part(e) }}</strong> @if (!blind()) { <span class="soft gap">{{ summary(e) }}</span> }
+          @if (doubtful(e)) { <span class="flag gap">⚠ {{ t()['f_doubt'] }}</span> }
+          @if (advice(e); as a) { <span class="gap" [class]="a === 'adviceNo' ? 'gap flag' : 'gap soft small-text'">{{ t()[a] }}</span> }
+          @if (view()?.others?.[e.id]; as n) { <span class="soft small-text gap">{{ fill('othersCoded', n) }}</span> }</span>
+        <span class="much">@if (mine(e); as c) { {{ c['verdict'] === 'rejected' ? '✕' : '✓' }} } <span class="soft" dir="ltr">{{ e.duration }} s</span></span>
+      </button></li>
+    } @empty { <li class="note">{{ t()['none'] }}</li> }
+  </ol>
+  @if (listed().length > shown()) { <button class="ghost small" (click)="shown.set(shown() + 30)">{{ t()['more'] }}</button> }
+
+  @if (open(); as e) {
+    <div class="form">
+      <div class="tools"><h3>{{ e.id === 'new' ? t()['add'] : part(e) }} <span dir="ltr">{{ clock(e.start) }}</span></h3>
+        <button class="ghost small end" (click)="watch()">{{ t()['watch'] }}</button>
+        <button class="ghost small" (click)="close()">{{ t()['closeForm'] }}</button></div>
+
+      @if (e.confidence !== undefined) {
+        @if (blind()) { <p class="note">{{ t()['hidden'] }}</p> } @else {
+          <p><strong>{{ t()['proposal'] }}:</strong> {{ facts(e) || part(e) }}. <span class="soft">{{ quality(e) }}.</span></p>
+        }
+        <p class="note">{{ t()['limits'] }} {{ words(e.limits) }}.</p>
+      }
+      @if (e.id === 'new') {
+        <label class="field">{{ t()['region'] }}
+          <select (change)="setRegion($event)">@for (r of regions; track r) { <option [value]="r" [selected]="e.regions[0] === r">{{ t()[r] }}</option> }</select></label>
+      } @else {
+        <fieldset><legend>{{ t()['verdict'] }}</legend>
+          <div class="seg">
+            <button type="button" [class.on]="draft()['verdict'] === 'confirmed'" [attr.aria-pressed]="draft()['verdict'] === 'confirmed'"
+              (click)="set('verdict', 'confirmed')">{{ blind() ? t()['verdictBlindYes'] : t()['verdict_confirmed'] }}</button>
+            @if (!blind()) { <button type="button" [class.on]="draft()['verdict'] === 'corrected'" [attr.aria-pressed]="draft()['verdict'] === 'corrected'"
+              (click)="set('verdict', 'corrected')">{{ t()['verdict_corrected'] }}</button> }
+            <button type="button" [class.on]="draft()['verdict'] === 'rejected'" [attr.aria-pressed]="draft()['verdict'] === 'rejected'"
+              (click)="set('verdict', 'rejected')">{{ t()['verdict_rejected'] }}</button>
+          </div></fieldset>
+      }
+
+      @if (showForm()) {
+        <div class="fields">
+          @for (k of ['start', 'end']; track k) {
+            <label class="field">{{ t()[k] }}
+              <span class="pair"><input type="number" step="0.1" min="0" dir="ltr" [value]="draft()[k] ?? ''" (change)="take(k, $event)">
+                <button type="button" class="ghost small" (click)="here(k)">{{ t()['nowBtn'] }}</button></span></label>
+          }
+          @for (k of form; track k) {
+            <label class="field">{{ t()[k] }}
+              <select (change)="take(k, $event)"><option value="" [selected]="draft()[k] === undefined">{{ t()['unclearOpt'] }}</option>
+                @for (o of options[k]; track o) { <option [value]="o" [selected]="draft()[k] === o">{{ optionName(k, o) }}</option> }</select></label>
+          }
+        </div>
+      }
+
+      @if (isReal()) {
+        <details><summary>{{ t()['laban'] }}</summary>
+          <p class="note">{{ t()['labanNote'] }}</p>
+          @if (!blind() && e.cues?.length) { <p class="note">{{ t()['cues'] }} {{ words(e.cues!) }}. {{ t()['cuesNote'] }}</p> }
+          @for (k of effort; track k) {
+            <div class="rate" role="group" [attr.aria-label]="t()[k]"><strong>{{ t()[k] }}</strong><span class="soft lo">{{ t()[k + '_lo'] }}</span>
+              <span class="seg" dir="ltr">
+                @for (n of scale; track n) { <button type="button" [class.on]="draft()[k] === n" [attr.aria-pressed]="draft()[k] === n" (click)="set(k, n)">{{ n > 0 ? '+' + n : n === 0 ? '0' : '−' + -n }}</button> }
+              </span><span class="soft">{{ t()[k + '_hi'] }}</span>
+              <button type="button" class="ghost small" [class.on]="draft()[k] === undefined" (click)="set(k, null)">{{ t()['na'] }}</button></div>
+          }
+          <div class="fields">
+            @for (k of ['carving', 'shape_flow']; track k) {
+              <label class="field">{{ t()[k] }}
+                <select (change)="set(k, $any($event.target).value === '' ? null : +$any($event.target).value)">
+                  <option value="" [selected]="draft()[k] === undefined">{{ t()['na'] }}</option>
+                  <option value="1" [selected]="draft()[k] === 1">{{ t()['yes'] }}</option><option value="0" [selected]="draft()[k] === 0">{{ t()['no'] }}</option></select></label>
+            }
+            <label class="field">{{ t()['phrasing'] }}
+              <select (change)="take('phrasing', $event)"><option value="" [selected]="draft()['phrasing'] === undefined">{{ t()['na'] }}</option>
+                @for (o of options['phrasing']; track o) { <option [value]="o" [selected]="draft()['phrasing'] === o">{{ optionName('phrasing', o) }}</option> }</select></label>
+          </div>
+        </details>
+
+        <details><summary>{{ t()['meaning'] }}</summary>
+          <p class="note">{{ t()['gestureNote'] }}</p>
+          @if (!blind() && e.patterns.length) { <p class="note">{{ suggested(e) }}</p> }
+          <div class="fields">
+            <label class="field">{{ t()['gesture'] }}
+              <select (change)="take('gesture', $event)"><option value="" [selected]="!draft()['gesture']">{{ t()['na'] }}</option>
+                @for (o of options['gesture']; track o) { <option [value]="o" [selected]="draft()['gesture'] === o">{{ optionName('gesture', o) }}</option> }</select></label>
+            <label class="field">{{ t()['pattern'] }}
+              <select (change)="take('pattern', $event)"><option value="" [selected]="!draft()['pattern']">{{ t()['na'] }}</option>
+                @for (o of patternIds; track o) { <option [value]="o" [selected]="draft()['pattern'] === o">{{ patterns()[o][0] }}</option> }</select></label>
+          </div>
+          @if (patterns()[draft()['pattern'] ?? '']; as p) {
+            <div class="hypo"><p><strong>{{ t()['functions'] }}:</strong> {{ p[1] }}</p><p><strong>{{ t()['ask'] }}:</strong> {{ p[2] }}</p>
+              <p class="note">{{ t()['functionsNote'] }}</p></div>
+          }
+          <label class="field">{{ t()['context'] }} <textarea rows="2" dir="auto" maxlength="1000" [value]="draft()['context'] ?? ''" (change)="take('context', $event)"></textarea></label>
+          <label class="field">{{ t()['status'] }}
+            <select (change)="take('status', $event)"><option value="" [selected]="!draft()['status']">{{ t()['unclearOpt'] }}</option>
+              @for (o of options['status']; track o) { <option [value]="o" [selected]="draft()['status'] === o">{{ optionName('status', o) }}</option> }</select></label>
+          @if (draft()['status'] === 'supported' || draft()['status'] === 'possible') {
+            <label class="field">{{ t()['alternatives'] }} <textarea rows="2" dir="auto" maxlength="1000" [value]="draft()['alternatives'] ?? ''" (change)="take('alternatives', $event)"></textarea></label>
+          }
+          @if (draft()['status'] === 'supported') {
+            <label class="field">{{ t()['evidence'] }} <textarea rows="2" dir="auto" maxlength="1000" [value]="draft()['evidence'] ?? ''" (change)="take('evidence', $event)"></textarea></label>
+          }
+        </details>
+        <label class="field">{{ t()['confidence'] }}
+          <select (change)="take('confidence', $event)"><option value="" [selected]="draft()['confidence'] === undefined">{{ t()['unclearOpt'] }}</option>
+            @for (o of options['confidence']; track o) { <option [value]="o" [selected]="draft()['confidence'] === o">{{ optionName('confidence', o) }}</option> }</select></label>
+      }
+      <label class="field">{{ t()['note'] }} <textarea rows="2" dir="auto" maxlength="1000" [value]="draft()['note'] ?? ''" (change)="take('note', $event)"></textarea></label>
+
+      @if (error()) { <p class="error" role="alert">{{ error() }}</p> }
+      <div class="tools"><button (click)="save()">{{ t()['save'] }}</button>
+        @if (mine(e)) { <button class="ghost" (click)="withdraw()">{{ t()['withdraw'] }}</button> }
+        <span aria-live="polite">{{ message() }}</span></div>
+      @if (compared().length) {
+        <h3>{{ t()['compareOthers'] }}</h3>
+        <ul>@for (c of compared(); track c.coder) { <li><strong>{{ c.coder }}</strong>: {{ c.text }}</li> }</ul>
+      }
+    </div>
+  }
+
+  @if (learned(); as l) { <h3>{{ t()['learning'] }}</h3><p class="note">{{ learnText(l) }}</p> }
+
+  <h3>{{ t()['agree'] }}</h3>
+  @if (agreement().length) {
+    <div class="scroll"><table>
+      <thead><tr><th>{{ t()['a_field'] }}</th><th>{{ t()['a_events'] }}</th><th>{{ t()['a_same'] }}</th><th>{{ t()['a_alpha'] }}</th></tr></thead>
+      <tbody>@for (a of agreement(); track a.key) { <tr><td>{{ fieldName(a.key) }}</td><td>{{ a.events }}</td><td>{{ (100 * a.same).toFixed(0) }}%</td>
+        <td><span dir="ltr">{{ a.alpha === null ? '' : a.alpha.toFixed(2) }}</span> <span class="soft gap">{{ alphaNote(a.alpha, a.events) }}</span></td></tr> }</tbody>
+    </table></div>
+    <p class="note">{{ t()['agreeNote'] }}</p>
+  } @else { <p class="note">{{ t()['agreeNone'] }}</p> }
+
+  <h3>{{ t()['exports'] }}</h3>
+  <div class="tools"><button class="ghost small" (click)="exportEvents()">{{ t()['exportEvents'] }}</button>
+    <button class="ghost small" (click)="exportRaw()">{{ t()['exportRaw'] }}</button></div>
+  @if (rawMsg()) { <p class="note">{{ rawMsg() }}</p> }
+  <p class="note">{{ versions() }}</p>
+</section>
+
+<section class="card">
+  <h2>{{ t()['profile'] }}</h2>
+  <p class="note">{{ t()['profileNote'] }}</p>
+  <table class="plain"><tbody>
+    @for (k of tiles; track k) {
+      <tr><th scope="row">{{ t()['p_' + k] }}</th><td>@if (profile()[k] === null) { <span class="soft">{{ t()['notSeen'] }}</span> } @else { {{ num(k, profile()[k]) }} }</td></tr>
+    }
+    <tr><th scope="row">{{ t()['thirds'] }}</th><td dir="ltr" class="start">@for (x of profile()['thirds']; track $index; let last = $last) { {{ x === null ? '–' : x }}{{ last ? '' : ' → ' }} }</td></tr>
+    @for (d of [['levels', 'level'], ['zones', 'kinesphere'], ['directions', 'direction']]; track d[0]) {
+      @if (shares(d[0], d[1]); as list) { @if (list.length) {
+        <tr><th scope="row">{{ t()[d[0]] }}</th><td>@for (s of list; track s.name) { <span class="chip">{{ s.name }} {{ s.pct }}%</span> }</td></tr>
+      } }
+    }
+  </tbody></table>
+  @if (profile()['doubtful']) { <p class="note">{{ fill('doubtfulNote', profile()['doubtful']) }}</p> }
+  <p class="note">{{ t()['torso'] }}</p>
+
+  <h3>{{ t()['baseline'] }}</h3>
+  <p class="note">{{ fill('baselineNote', base()?.needed ?? 3) }}</p>
+  @if (speaker()) { <p>{{ t()['inProfile'].replace('{name}', speakerName() || speaker()) }}</p> } @else { <p class="note">{{ t()['noSpeaker'] }}</p> }
+  @if (base(); as b) {
+    <p>{{ fill('comparable', b.comparable, b.needed) }} @if (b.elsewhere) { {{ fill('elsewhere', b.elsewhere) }} }</p>
+    @if (zRows().length) {
+      <div class="scroll"><table>
+        <thead><tr><th></th><th>{{ t()['z_now'] }}</th><th>{{ t()['z_mean'] }}</th><th>{{ t()['z_z'] }}</th></tr></thead>
+        <tbody>@for (z of zRows(); track z.key) { <tr><td>{{ t()['p_' + z.key] }}</td><td>{{ num(z.key, z.value) }}</td><td>{{ num(z.key, z.mean) }}</td>
+          <td><span dir="ltr">{{ signed(z.z) }}</span></td></tr> }</tbody></table></div>
+    }
+    @if (b.checked) { <p class="note">{{ fill('recalculated', b.checked) }}</p> }
+  }
+</section>
+
+<section class="card">
+  <h2>{{ t()['recording'] }}</h2>
+  <p class="note">{{ t()['recordingNote'] }}</p>
+  @if (source(); as s) { <p class="note">{{ t()['facts'] }} <span dir="ltr">{{ s.width }}×{{ s.height }}, {{ s.fps ?? '?' }} fps, {{ clock(length()) }}, ID {{ videoId() }}</span></p> }
+  <div class="fields">
+    <label class="field">{{ t()['source'] }} <input dir="auto" maxlength="300" [value]="details()['source'] ?? ''" (input)="detail('source', $event)"></label>
+    <label class="field">{{ t()['date'] }} <input type="date" [value]="details()['date'] ?? ''" (input)="detail('date', $event)"></label>
+    @for (k of ['setting', 'view', 'permission']; track k) {
+      <label class="field">{{ t()[k] }}
+        <select (change)="detail(k, $event)"><option value="" [selected]="!details()[k]">{{ t()['choose'] }}</option>
+          @for (o of options[k]; track o) { <option [value]="o" [selected]="details()[k] === o">{{ t()[k + '_' + o] }}</option> }</select></label>
+    }
+  </div>
+  <label class="field">{{ t()['limitations'] }} <textarea rows="2" dir="auto" maxlength="1000" [value]="details()['limitations'] ?? ''" (input)="detail('limitations', $event)"></textarea></label>
+  <div class="tools"><button class="ghost" (click)="saveDetails()">{{ t()['saveDetails'] }}</button><span aria-live="polite">{{ detailsMsg() }}</span></div>
+</section>

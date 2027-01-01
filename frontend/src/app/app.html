@@ -75,7 +75,7 @@
   </header>
 
   <!-- ===== VIDEO page: kept alive behind the others, so an upload isn't lost ===== -->
-  <app-video [hidden]="page() !== 'video'" [active]="page() === 'video'" [lang]="lang()" [aiOff]="meta()?.llm_available === false" />
+  <app-video [hidden]="page() !== 'video'" [active]="page() === 'video'" [lang]="lang()" [aiOff]="meta()?.llm_available === false" [people]="stakeholders()" (filed)="loadStakeholders()" />
 
   <!-- ===== GUIDE page ===== -->
   @if (page() === 'guide') {
@@ -1017,6 +1017,9 @@
                   }
                   @if (wpError()) { <p class="error">{{ wpError() }}</p> }
                 </div>
+              </section>
+              <section>
+                <app-person-videos [sid]="d.id" [lang]="lang()" (open)="openVideo($event)" (add)="addVideo(d.id)" />
               </section>
               <section>
                 <h3>{{ t().ig['dzTitle'] }}</h3>

@@ -19,6 +19,9 @@ methodologies and returns structured, JSON-friendly results:
 | `score.py` | Integrated report + norming (High/Mod/Low vs a corpus) + validation |
 | `mock_speeches.py` | 5 labelled synthetic speeches used as norming corpus + test cases |
 | `nonverbal.py` | Face and movement analysis of a speech video (MediaPipe), and Karnak's description of it |
+| `movement.py` | Movement events: codebook, proposals from the landmarks, profile, coder agreement, learning from checks |
+| `movement_store.py` | People's movement codes and recording details, in `shared/` |
+| `videos.py` | Videos on file per stakeholder, their usual level, and the kept clips |
 | `api.py` | FastAPI HTTP layer for the Angular front-end |
 
 ## Run
@@ -49,8 +52,18 @@ uvicorn predictor.api:app --reload          # http://127.0.0.1:8000
 | GET | `/meta` | – | trait/index names + default norming corpus |
 | GET | `/mock-speeches` | – | the 5 labelled demo speeches |
 | POST | `/analyze` | `{text, norming_corpus?}` | full LTA (with bands) + VICS |
-| POST | `/video?filename=` | the video file | `{job}`; poll `/jobs/{job}` for the measurements |
+| POST | `/video?filename=&speaker=&setting=&permission=…` | the video file | `{job}`; poll `/jobs/{job}` for the measurements |
 | POST | `/video/{job}/text` | `{language}` | `{job}`; Karnak's description of a finished video |
+| GET | `/video/{job}/landmarks.csv`, `/video/{job}/skeleton` | – | raw body landmarks; points to draw on the clip |
+| GET | `/movement/{video_id}?coder=` | – | recording details, that coder's codes, agreement |
+| PUT | `/movement/{video_id}/codes` | `{coder, event, code}` | the same, after saving one code |
+| DELETE | `/movement/{video_id}/codes/{event}?coder=` | – | withdraws one's own code |
+| PUT | `/movement/{video_id}/recording` | source, date, setting, view, permission, limitations | the saved details |
+| GET | `/movement/{video_id}/compare` | – | Z against the speaker's other videos |
+| POST | `/movement/advice` | `{events[]}` | what earlier checks of similar movements suggest |
+| POST | `/video/{job}/profile` | who, setting, permission… | adds a finished analysis to a profile |
+| GET | `/stakeholders/{sid}/videos` | – | that person's videos and usual level |
+| GET, DELETE | `/videos/{video_id}` | – | one video on file: open or remove |
 | DELETE | `/jobs/{job}` | – | stops that job |
 | POST | `/analyze/batch` | `{texts[], norming_corpus?}` | list of analyses |
 
